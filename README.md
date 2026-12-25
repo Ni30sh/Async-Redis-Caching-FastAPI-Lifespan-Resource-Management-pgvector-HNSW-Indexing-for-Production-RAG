@@ -104,9 +104,9 @@ Optional environment variables:
 - `REDIS_MAX_CONNECTIONS` (default: `10`)
 - `CACHE_TTL_SECONDS` (default: `900`)
 
-Cache latency benchmark (`POST /ask`, Redis 7.0.15, local `all-MiniLM-L6-v2` + ChromaDB with `GROQ_API_KEY` unset; live Groq calls add ~1–2s on misses):
-- Cache miss: `cache_hit=false`, `latency_ms=67.25` (HTTP wall: `70.42 ms`)
-- Cache hit:  `cache_hit=true`, `latency_ms=0.46` (HTTP wall: `1.89 ms`, normalized query: `0.43 ms`, Redis TTL `ex=900`)
+Cache latency benchmark (`POST /ask`, Redis 7.0.15, local `all-MiniLM-L6-v2` + ChromaDB + live Groq `openai/gpt-oss-20b`):
+- Cache miss: `cache_hit=false`, `latency_ms=428.63` (retrieval + Groq LLM generation)
+- Cache hit:  `cache_hit=true`, `latency_ms=0.93` (normalized query, Redis TTL `ex=900`, ~461× faster)
 
 
 ChromaDB vs. PostgreSQL pgvector HNSW Indexing
