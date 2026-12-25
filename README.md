@@ -18,11 +18,12 @@ Project structure
 - data/vector_store – auto-created for Chroma persistence
 - main.py – CLI entry point for the RAG app
 - app.py – Flask web dashboard for chat UI
-- api.py – FastAPI answer endpoint
+- api.py – FastAPI RAG API with lifespan-managed async Redis cache (`/ask`, `/answer`, `/health`)
+- pgvector_schema.sql – PostgreSQL `pgvector` migration schema with 384-d HNSW cosine index
 - evaluation/dataset.json – 10 evaluation questions, reference answers, and expected documents
 - evaluation/documents/ – small corpus used by the evaluation harness
 - evaluation/run_evaluation.py – retrieval, RAGAS scoring, CSV export, and weakest-question report
-- tests/test_api.py – FastAPI endpoint test
+- tests/test_api.py – FastAPI lifespan and Redis cache endpoint tests
 
 
 Prerequisites
@@ -82,15 +83,42 @@ Run the Web Dashboard (Flask)
 
 Run the FastAPI endpoint
 
+Start Redis (optional — if unavailable, the API gracefully falls back to uncached retrieval):
+
+  redis-server --daemonize yes
+
 Start the API:
 
   uvicorn api:app --reload
 
-Send a question to `POST /answer` as JSON:
+The FastAPI `lifespan` context manager initializes a single shared `redis.asyncio.Redis` client (`max_connections=10`) and loads the ChromaDB/SentenceTransformer RAG pipeline into `app.state` at startup, then cleanly closes Redis with `await r.aclose()` on shutdown.
+
+Send a question to `POST /ask` (or legacy alias `POST /answer`) as JSON:
 
   {"question": "What is the support team's weekday service window?", "top_k": 3}
 
-The response includes the generated answer and source references with document names and, when available, page numbers and similarity scores. Answers are generated from retrieved context, not hardcoded per question. The API initializes the existing ChromaDB retrieval pipeline on its first request.
+Queries are normalized (`strip().lower()`), hashed with SHA-256 (including `top_k`), and checked in Redis before calling ChromaDB/Groq. Cache misses store the JSON response with a 15-minute TTL (`ex=900`). Responses include `answer`, `sources`, `cache_hit`, and `latency_ms`. Check service status at `GET /health`.
+
+Optional environment variables:
+- `REDIS_URL` (default: `redis://localhost:6379/0`)
+- `REDIS_MAX_CONNECTIONS` (default: `10`)
+- `CACHE_TTL_SECONDS` (default: `900`)
+
+Cache latency benchmark (`POST /ask`, Redis 7.0.15, local `all-MiniLM-L6-v2` + ChromaDB + live Groq `openai/gpt-oss-20b`):
+- Cache miss: `cache_hit=false`, `latency_ms=428.63` (retrieval + Groq LLM generation)
+- Cache hit:  `cache_hit=true`, `latency_ms=0.93` (normalized query, Redis TTL `ex=900`, ~461× faster)
+
+
+ChromaDB vs. PostgreSQL pgvector HNSW Indexing
+
+See `pgvector_schema.sql` for a reference PostgreSQL migration defining `document_chunks` with a `vector(384)` column (matching `all-MiniLM-L6-v2`), an HNSW cosine-distance index (`m = 16`, `ef_construction = 64`), and `SET hnsw.ef_search = 100;`.
+
+- Exact search (sequential scan) guarantees 100% recall because it computes distance against every stored vector, but query latency grows linearly (`O(N)`) as the corpus scales.
+- HNSW (Hierarchical Navigable Small World) builds a multi-layer proximity graph for sub-linear approximate nearest-neighbor search (`O(log N)`), trading a small amount of recall for dramatically lower query latency and better throughput alongside PostgreSQL transactions/JSONB filtering.
+- Key tuning knobs:
+  - `m` (default `16`): max bi-directional links per node — higher improves recall and graph connectivity at the cost of memory and index build time.
+  - `ef_construction` (default `64`): candidate list size during index construction — higher produces a higher-quality graph (better recall) with slower builds.
+  - `ef_search` (default `40`, set to `100` in `pgvector_schema.sql`): candidate list size at query time — can be tuned per session without rebuilding the index to trade latency for higher recall.
 
 
 Run the evaluation
