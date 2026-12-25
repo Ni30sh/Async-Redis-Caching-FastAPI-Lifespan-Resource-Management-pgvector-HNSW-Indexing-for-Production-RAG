@@ -15,4 +15,4 @@ fastapi>=0.110,<1
 uvicorn[standard]
 pytest
 ragas>=0.2.15,<0.3
-
+redis>=5.0,<6
